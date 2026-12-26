@@ -56,6 +56,13 @@
     #falcon-progress > div { height: 100%; background: #fff; transform-origin: 0 0; transform: scaleX(0); }
     html.falcon-watching:not(.falcon-controls) #falcon-progress { display: block; }
 
+    /* A video opened from search or a profile fills the screen, above TikTok's side bar and panels. */
+    .falcon-full-parent { transform: none !important; filter: none !important; contain: none !important;
+      perspective: none !important; will-change: auto !important; opacity: 1 !important; z-index: 2147482000 !important; }
+    video.falcon-full { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important;
+      max-width: none !important; max-height: none !important; margin: 0 !important; transform: none !important;
+      object-fit: contain !important; background: #000 !important; z-index: 2147482000 !important; }
+
     /* Left opens TikTok's own menu over the video. */
     html.falcon-menu [class*="BaseBodyContainer"] > [class*="SideNavPlaceholder"] {
       display: block !important; position: fixed !important; inset: 0 auto 0 0 !important; z-index: 2147483000 !important;
@@ -628,6 +635,17 @@
   // follows its control while the page moves underneath.
   // The same timer moves the progress line.
   let progress = null;
+  let openedPath = '';
+  let filled = null;
+  const fill = v => {
+    if (v === filled && (!v || v.classList.contains('falcon-full'))) return;
+    filled?.classList.remove('falcon-full');
+    for (const el of document.querySelectorAll('.falcon-full-parent')) el.classList.remove('falcon-full-parent');
+    filled = v;
+    if (!v) return;
+    v.classList.add('falcon-full');
+    for (let el = v.parentElement; el && el !== document.body; el = el.parentElement) el.classList.add('falcon-full-parent');
+  };
   setInterval(() => {
     const box = checkBox();
     if (box && !checking) startCheck(box);
@@ -652,6 +670,11 @@
     const lean = window.falconLean?.state;
     const watching = isWatching() && (!lean || lean === 'off');
     document.documentElement.classList.toggle('falcon-watching', watching);
+    // A newly opened video starts in watching mode, wherever the ring was before.
+    const opened = /\/video\//.test(location.pathname);
+    if (opened && location.pathname !== openedPath && mode !== 'video') setMode('video');
+    openedPath = opened ? location.pathname : '';
+    fill(watching && opened && mode === 'video' ? currentVideo() : null);
     if (!watching) return;
     const v = currentVideo();
     // The video on screen playing without sound for over a second, though the viewer hasn't muted: a
