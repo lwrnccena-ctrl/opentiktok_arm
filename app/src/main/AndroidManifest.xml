@@ -14,7 +14,7 @@
         android:theme="@style/Theme.OpenTikTok">
 
         <activity
-            android:name=".TikTokActivity"
+            android:name=".NativeActivity"
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|uiMode"
             android:windowSoftInputMode="adjustPan"
             android:exported="true"

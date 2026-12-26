@@ -18,7 +18,7 @@ android {
         applicationId = "dev.yusuf.opentiktok"
         minSdk = 30
         targetSdk = 34
-        versionCode = 3
+        versionCode = 4
         versionName = "1.2.0"
     }
 
@@ -51,6 +51,8 @@ android {
 }
 
 dependencies {
+    implementation("androidx.media3:media3-exoplayer:1.8.1")
+    implementation("androidx.media3:media3-ui:1.8.1")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.webkit)
 }
