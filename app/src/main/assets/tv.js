@@ -56,6 +56,11 @@
     #falcon-progress > div { height: 100%; background: #fff; transform-origin: 0 0; transform: scaleX(0); }
     html.falcon-watching:not(.falcon-controls) #falcon-progress { display: block; }
 
+    /* Search results: only the videos. No tabs, captions, names or side bar (Left still opens the menu). */
+    html.falcon-search [role="tablist"], html.falcon-search [class*="DivTabMenu"],
+    html.falcon-search [data-e2e="search-card-desc"], html.falcon-search [data-e2e="search-card-user-link"],
+    html.falcon-search:not(.falcon-menu) [class*="SideNavPlaceholder"] { display: none !important; }
+
     /* A video opened from search or a profile fills the screen, above TikTok's side bar and panels. */
     .falcon-full-parent { transform: none !important; filter: none !important; contain: none !important;
       perspective: none !important; will-change: auto !important; opacity: 1 !important; z-index: 2147482000 !important; }
@@ -653,6 +658,7 @@
     else if (checking && !moved && !onSlider) onSlider = toSlider(box);
     if (checking) return;
     document.documentElement.classList.toggle('falcon-messages', location.pathname.startsWith('/messages'));
+    document.documentElement.classList.toggle('falcon-search', location.pathname.startsWith('/search'));
     const s = stops();
     if (s?.layer && s.layer !== document && (!focused || !s.items.includes(focused))) focus(s.start || null);
     else if (!s && focused) focus(null);

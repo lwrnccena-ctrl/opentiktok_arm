@@ -144,7 +144,7 @@ class TikTokActivity : Activity() {
             val query = input.text.toString().trim()
             if (query.isNotEmpty()) {
                 dialog.dismiss()
-                web.loadUrl("https://www.tiktok.com/search?q=" + Uri.encode(query))
+                web.loadUrl("https://www.tiktok.com/search/video?q=" + Uri.encode(query))
             }
             true
         }
