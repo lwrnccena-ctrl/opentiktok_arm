@@ -272,6 +272,7 @@
   // ---- The layer -------------------------------------------------------------------------------------
 
   const ICON = {
+    search: 'M10.5 3a7.5 7.5 0 0 1 5.9 12.1l4.8 4.8-1.3 1.3-4.8-4.8A7.5 7.5 0 1 1 10.5 3zm0 2a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z',
     heart: 'M12 20.6s-7.4-4.5-9.8-9.1C.6 8.4 2.5 4.4 6.4 4.4c2.3 0 3.9 1.3 5.6 3.4 1.7-2.1 3.3-3.4 5.6-3.4 3.9 0 5.8 4 4.2 7.1-2.4 4.6-9.8 9.1-9.8 9.1z',
     comment: 'M12 3.5c-5.3 0-9.5 3.6-9.5 8.1 0 2.5 1.3 4.7 3.4 6.2l-.6 3.2 3.8-2c.9.2 1.9.3 2.9.3 5.3 0 9.5-3.6 9.5-8.1S17.3 3.5 12 3.5z',
     save: 'M6.5 3h11c.6 0 1 .4 1 1v17l-6.5-4.2L5.5 21V4c0-.6.4-1 1-1z',
@@ -444,7 +445,7 @@
           <div class="act like"><div class="bubble">${svg(ICON.heart)}</div><div class="count"></div></div>
           <div class="act comments"><div class="bubble">${svg(ICON.comment)}</div><div class="count"></div></div>
           <div class="act share"><div class="bubble">${svg(ICON.share)}</div><div class="count"></div></div>
-          <div class="act mine"><div class="bubble">${svg(ICON.spark)}</div><div class="count"></div></div>
+          <div class="act search"><div class="bubble">${svg(ICON.search)}</div><div class="count"></div></div>
           <div class="act auto"><div class="bubble">${svg(ICON.next)}</div><div class="count"></div></div>
         </div>
         <div class="chrome feedname"></div>
@@ -905,7 +906,7 @@
   };
 
   const renderMine = () => {
-    $('.act.mine .count').textContent = text().mine;
+    $('.act.search .count').textContent = text().search;
     $('.feedname').textContent = text().mine;
   };
   /** For You to hatun modu and back, each where it was left. */
@@ -976,7 +977,7 @@
   // ▶ puts the ring on the like button, ▲▼ move it to the creator's face, the comments, sharing and auto next,
   // OK presses.
 
-  const RAIL = ['author', 'like', 'comments', 'share', 'mine', 'auto'];
+  const RAIL = ['author', 'like', 'comments', 'share', 'search', 'auto'];
   /** Where the ring is on them, or -1 for not there. */
   let railAt = -1;
   const focusRail = i => {
@@ -990,7 +991,7 @@
     else if (what === 'comments') openComments();
     else if (what === 'author') openProfile();
     else if (what === 'share') share();
-    else if (what === 'mine') toggleMine();
+    else if (what === 'search') window.falconApp?.postMessage('search');
     else if (what === 'auto') setAuto(!autoNext);
   };
 
@@ -1055,7 +1056,7 @@
       more: 'View more', none: 'No comments yet', failed: "Couldn't load. Try again later.", creator: 'Creator',
       following: 'Following', followers: 'Followers', likes: 'Likes', noVideos: 'No videos yet',
       private: 'This account is private', pinned: 'Pinned', autoOn: 'Auto: on', autoOff: 'Auto: off',
-      mine: 'hatun modu', forYou: 'For You', added: 'Added to hatun modu', already: 'Already in hatun modu',
+      search: 'Search', mine: 'hatun modu', forYou: 'For You', added: 'Added to hatun modu', already: 'Already in hatun modu',
       dropped: 'Taken out of hatun modu',
       mineEmpty: "hatun modu is empty. Hold OK on this button to add the video's creator.",
       mineNothing: "TikTok didn't send hatun modu's videos. It may want a check first: open a creator's page and press OK.",
@@ -1064,7 +1065,7 @@
       more: 'Daha fazla görüntüle', none: 'Henüz yorum yok', failed: 'Yüklenemedi. Daha sonra tekrar dene.', creator: 'Üretici',
       following: 'Takip edilen', followers: 'Takipçi', likes: 'Beğeni', noVideos: 'Henüz video yok',
       private: 'Bu hesap gizli', pinned: 'Sabitlendi', autoOn: 'Oto: açık', autoOff: 'Oto: kapalı',
-      mine: 'hatun modu', forYou: 'Senin İçin', added: 'hatun moduna eklendi', already: 'Zaten hatun modunda',
+      search: 'Ara', mine: 'hatun modu', forYou: 'Senin İçin', added: 'hatun moduna eklendi', already: 'Zaten hatun modunda',
       dropped: 'hatun modundan çıkarıldı',
       mineEmpty: 'hatun modu boş. Videonun hesabını eklemek için bu düğmede OK\'a basılı tut.',
       mineNothing: 'TikTok hatun modunun videolarını göndermedi. Önce doğrulama istiyor olabilir: bir hesabın sayfasını açıp OK\'a bas.',
@@ -1517,12 +1518,9 @@
     if (view === 'comments') return commentsKey(key, e);
     if (key === 'Enter') {
       if (!e.repeat) { okDownAt = performance.now(); okHeld = false; okArmed = true; }
-      else if (okArmed && !okHeld && (railAt < 0 || RAIL[railAt] === 'like' || RAIL[railAt] === 'mine') && performance.now() - okDownAt >= HOLD_MS) {
+      else if (okArmed && !okHeld && (railAt < 0 || RAIL[railAt] === 'like') && performance.now() - okDownAt >= HOLD_MS) {
         okHeld = true;
-        // On hatun modu's button: in For You it adds the creator, in hatun modu it takes them out.
-        if (RAIL[railAt] === 'mine' && items === mine.items) dropCreator(items[index]);
-        else if (RAIL[railAt] === 'mine') toast(addSeed(items[index]) ? text().added : text().already);
-        else like(true);
+        like(true);
         wake();
       }
       return;

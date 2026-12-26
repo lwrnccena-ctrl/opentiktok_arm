@@ -2,6 +2,9 @@ package dev.yusuf.opentiktok
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
 import android.content.pm.ApplicationInfo
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -83,6 +86,7 @@ class TikTokActivity : Activity() {
                 val data = message.data.orEmpty()
                 when {
                     data.startsWith("pointer ") -> pointer(data)
+                    data == "search" -> askSearch()
                     data == "starting" -> loading.postDelayed(::ready, FIRST_FRAME_MS)
                     else -> ready()
                 }
@@ -126,6 +130,28 @@ class TikTokActivity : Activity() {
     }
 
     /** Lifts the loading screen (once), then shows the remote tips for a few seconds. */
+    /** A search box for the TV keyboard; the results open on TikTok's own search page. */
+    private fun askSearch() {
+        val input = EditText(this).apply {
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+        }
+        val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Search TikTok")
+            .setView(input)
+            .create()
+        input.setOnEditorActionListener { _, _, _ ->
+            val query = input.text.toString().trim()
+            if (query.isNotEmpty()) {
+                dialog.dismiss()
+                web.loadUrl("https://www.tiktok.com/search?q=" + Uri.encode(query))
+            }
+            true
+        }
+        dialog.show()
+        input.requestFocus()
+    }
+
     private fun ready() {
         if (loading.visibility != View.VISIBLE || loading.tag != null) return
         loading.tag = "leaving"
