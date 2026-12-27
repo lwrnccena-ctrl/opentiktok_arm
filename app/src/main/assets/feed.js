@@ -22,6 +22,7 @@
   const icons = {
     home: 'M3 11l9-8 9 8v10h-6v-6H9v6H3z', follow: 'M9 11a4 4 0 100-8 4 4 0 000 8zM2 21c0-4 3-6 7-6s7 2 7 6M17 8v6M14 11h6',
     search: 'M11 18a7 7 0 100-14 7 7 0 000 14zM21 21l-5-5', user: 'M12 12a4 4 0 100-8 4 4 0 000 8zM4 21c0-4 4-6 8-6s8 2 8 6',
+    live: 'M12 13a1 1 0 100-2 1 1 0 000 2zM8 8a6 6 0 000 8M16 8a6 6 0 010 8M5 5a10 10 0 000 14M19 5a10 10 0 010 14',
     gear: 'M4 6h16M4 12h16M4 18h16M9 4v4M15 10v4M8 16v4', save: 'M6 3h12v18l-6-4-6 4z',
     heart: 'M12 21C5 16 2 12.5 2 8.5 2 5.4 4.4 3 7.4 3c1.9 0 3.6 1 4.6 2.6C13 4 14.7 3 16.6 3 19.6 3 22 5.4 22 8.5c0 4-3 7.5-10 12.5z',
     chat: 'M21 12a9 8 0 01-13 7l-5 2 2-5a8 8 0 1116-4z', share: 'M13 4l8 8-8 8v-5C7 15 4 17 3 20c0-7 3-11 10-11z',
@@ -66,6 +67,7 @@
     else upNext();
   };
   const read = text => {
+    if (!text || !text.includes('"video"')) return;
     const out = [];
     const walk = (o, d) => {
       if (!o || typeof o !== 'object' || d > 8) return;
@@ -81,6 +83,14 @@
     if (url.includes('/api/') && url.includes('aid=')) api = new URL(url, location.href).href;
     if (url.includes('/api/recommend/item_list/')) feedUrl = new URL(url, location.href).href;
   };
+  const play0 = HTMLMediaElement.prototype.play;
+  HTMLMediaElement.prototype.play = function () {
+    return this.otMine || verifying ? play0.apply(this, arguments) : Promise.resolve();
+  };
+  // Hidden players never get a video address, so there is nothing for them to download.
+  const src0 = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src');
+  Object.defineProperty(HTMLMediaElement.prototype, 'src', { ...src0,
+    set(value) { if (this.otMine || verifying) src0.set.call(this, value); } });
   const fetch0 = window.fetch;
   window.fetch = function (input) {
     const url = typeof input === 'string' ? input : input?.url || String(input);
@@ -132,10 +142,11 @@
   };
   const makePlayer = () => {
     const v = el('video');
+    v.otMine = true;
     v.playsInline = true;
     v.preload = 'auto';
     v.onloadedmetadata = () => shape(v.videoWidth > v.videoHeight * 1.2, v.videoWidth / v.videoHeight);
-    v.ontimeupdate = () => { root.querySelector('.bar').style.width = (v.currentTime / v.duration * 100 || 0) + '%'; };
+    v.ontimeupdate = () => { root.querySelector('.bar').style.transform = `scaleX(${v.currentTime / v.duration || 0})`; };
     v.onwaiting = () => frame.classList.add('wait');
     v.onplaying = () => frame.classList.remove('wait');
     v.onended = () => go(1);
@@ -169,6 +180,13 @@
       store('ot-next', feed.slice(i + 1, i + 7));
     }
     if (items === feed && feed.length - i < 5) more();
+  };
+  // For You always means new videos: skip everything already loaded and drop the cached queue.
+  const fresh = () => {
+    feed.forEach(it => watched.add(it.id));
+    store('ot-watched', [...watched].slice(-1000));
+    store('ot-next', []);
+    location.href = '/foryou';
   };
   const go = by => {
     if (items[index + by]) show(index + by);
@@ -225,6 +243,8 @@
     const grid = el('div', 'grid');
     list.forEach((it, i) => {
       const b = button('tile', it.desc.slice(0, 30), () => playList(list, i)), img = el('img');
+      img.loading = 'lazy';
+      img.decoding = 'async';
       img.src = it.cover;
       b.prepend(img);
       grid.append(b);
@@ -313,6 +333,7 @@
     if (on) { close(); video()?.pause(); }
     root.style.display = on ? 'none' : '';
     on ? document.body.style.setProperty('visibility', 'visible', 'important') : document.body.style.removeProperty('visibility');
+    document.body.classList.toggle('ot-show', on);
     window.phone?.cursor(on);
     if (!on) video()?.play().catch(() => {});
   };
@@ -321,7 +342,7 @@
     const found = [...document.querySelectorAll('[id*="captcha" i], [class*="captcha" i], iframe[src*="captcha"], iframe[src*="verify"]')]
       .some(e => { const r = e.getBoundingClientRect(); return !root.contains(e) && r.width > 200 && r.height > 150 && getComputedStyle(e).display !== 'none'; });
     if (found && !verifying && Date.now() > ignoreUntil) showPage(true, true);
-    else if (verifying && automatic && !found && ++gone > 2) { showPage(false); flash('Done. Try again'); }
+    else if (verifying && automatic && !found && ++gone > 1) { showPage(false); flash('Done. Try again'); }
     else if (found) gone = 0;
   };
 
@@ -339,8 +360,8 @@
   #ot .who{display:flex;gap:10px;align-items:center}
   #ot .who img{width:36px;height:36px;border-radius:50%;border:2px solid #fff}
   #ot .info p{margin:8px 0;max-height:4.2em;overflow:hidden}
-  #ot .bar{position:absolute;left:0;bottom:0;height:3px;background:#fe2c55}
-  #ot nav{position:absolute;left:0;top:0;bottom:0;width:72px;padding:24px 12px;background:#121218;display:flex;flex-direction:column;gap:6px;overflow:hidden;transition:width .15s;z-index:2}
+  #ot .bar{position:absolute;left:0;bottom:0;height:3px;width:100%;transform:scaleX(0);transform-origin:left;background:#fe2c55}
+  #ot nav{position:absolute;left:0;top:0;bottom:0;width:72px;padding:24px 12px;background:#121218;display:flex;flex-direction:column;gap:6px;overflow:hidden;z-index:2}
   #ot nav:focus-within{width:196px}
   #ot nav h1{display:flex;align-items:center;gap:12px;font-size:16px;margin:0 0 20px 8px;white-space:nowrap}
   #ot nav h1 span{opacity:0}
@@ -482,11 +503,12 @@
     const nav = el('nav');
     const item = (text, ic, here, tap) => button(here ? 'here' : '', text, tap, ic);
     nav.append(brand,
-      item('For You', 'home', home, () => home ? (document.activeElement.blur(), playList(feed, 0)) : (location.href = '/foryou')),
+      item('For You', 'home', home, fresh),
       item('Following', 'follow', following, () => { location.href = '/following'; }),
+      item('Live', 'live', false, () => { location.href = '/live'; }),
       item('Search', 'search', searching, search), item('Saved', 'save', false, showSaved),
       item('Settings', 'gear', false, settings), item('Profile', 'user', false, () => { location.href = '/login/qrcode'; }));
-    root.append(el('style', '', CSS + 'body{visibility:hidden!important}'), frame, rail, next, el('div', 'hint', '▲▼ Videos\nOK Pause\n◀ Menu'), popup, splash, nav);
+    root.append(el('style', '', CSS + 'body{visibility:hidden!important}body.ot-light:not(.ot-show)>:not([id*=captcha i]):not([class*=captcha i]){content-visibility:hidden!important}body:not(.ot-show) *{animation:none!important;transition:none!important}'), frame, rail, next, el('div', 'hint', '▲▼ Videos\nOK Pause\n◀ Menu'), popup, splash, nav);
     document.documentElement.append(root);
     wake();
     if (home) add(load('ot-next', []).filter(it => +new URL(it.src).searchParams.get('expire') > Date.now() / 1000 + 600));
@@ -499,10 +521,11 @@
     }, 15000);
     setInterval(() => {
       checkCaptcha();
+      document.body?.classList.toggle('ot-light', home && !!feedUrl && feed.length > 0 && !wantNext);
       if (!root.isConnected) document.documentElement.append(root);
       document.querySelectorAll('video').forEach(v => { if (!root.contains(v) && v.getAttribute('src')) { v.pause(); v.removeAttribute('src'); v.load(); } });
       if (!feed.length) more();
-    }, 1000);
+    }, 2000);
   };
 
   const fromPage = () => read(document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__')?.textContent);

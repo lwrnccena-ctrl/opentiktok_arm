@@ -111,6 +111,8 @@ public class MainActivity extends Activity {
                 + version + ".0.0.0 Safari/537.36");
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
 
+        web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true);
+
         web.addJavascriptInterface(new Object() {
             @JavascriptInterface public void cursor(boolean on) {
                 runOnUiThread(() -> setPointer(on));
@@ -126,14 +128,35 @@ public class MainActivity extends Activity {
                 String scheme = r.getUrl().getScheme();
                 return !"https".equals(scheme); // ignore "open in app" links
             }
+
+            // Web fonts are only used by the hidden page.
+            @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                String path = r.getUrl().getPath();
+                if (path != null && path.matches(".*\\.(woff2?|ttf|otf)$"))
+                    return new WebResourceResponse("font/woff2", null, new java.io.ByteArrayInputStream(new byte[0]));
+                return null;
+            }
+
+            // Low-memory TVs can kill the web renderer: restart the screen instead of crashing.
+            @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail d) {
+                ((android.view.ViewGroup) v.getParent()).removeView(v);
+                v.destroy();
+                web = null;
+                recreate();
+                return true;
+            }
         });
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             web.loadData("Update Android System WebView to use this app.", "text/plain", "utf-8");
             return;
         }
-        try (InputStream in = getAssets().open("feed.js")) {
-            String js = new Scanner(in, "UTF-8").useDelimiter("\\A").next();
-            WebViewCompat.addDocumentStartJavaScript(web, js, Collections.singleton("https://*.tiktok.com"));
+        try {
+            for (String name : new String[] {"feed.js", "live.js"}) {
+                try (InputStream in = getAssets().open(name)) {
+                    String js = new Scanner(in, "UTF-8").useDelimiter("\\A").next();
+                    WebViewCompat.addDocumentStartJavaScript(web, js, Collections.singleton("https://*.tiktok.com"));
+                }
+            }
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
@@ -149,13 +172,13 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
-        web.onPause();
+        if (web != null) web.onPause();
         CookieManager.getInstance().flush();
         super.onPause();
     }
 
     @Override protected void onResume() {
         super.onResume();
-        web.onResume();
+        if (web != null) web.onResume();
     }
 }
