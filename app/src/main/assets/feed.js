@@ -233,24 +233,49 @@
   };
   const showSaved = () => saved.length ? open('wide', 'Saved', tiles(saved))
     : open('side', 'Saved', el('p', '', 'Press the bookmark on a video to keep it here.'), button('opt', 'Close', close));
-  const creator = it => {
+  const COMMON = ['WebIdLastTime', 'aid', 'app_language', 'app_name', 'browser_language', 'browser_name', 'browser_online',
+    'browser_platform', 'browser_version', 'channel', 'cookie_enabled', 'data_collection_enabled', 'device_id',
+    'focus_state', 'history_len', 'is_fullscreen', 'is_page_visible', 'odinId', 'os', 'priority_region', 'region',
+    'screen_height', 'screen_width', 'tz_name', 'user_is_login', 'verifyFp', 'webcast_language'];
+  // Asks TikTok for a list of videos and shows them as a grid. TikTok answers nothing when the parameters
+  // aren't to its liking, so a second set is tried before giving up.
+  const fetchGrid = (title, path, variants, fallback) => {
     const skeleton = el('div', 'grid');
     for (let i = 0; i < 10; i++) skeleton.append(el('i', 'skel'));
-    open('wide', it.user, skeleton, button('opt', 'Close', close));
+    open('wide', title, skeleton, button('opt', 'Close', close));
     const mine = panel;
-    const fail = () => { if (panel === mine) open('side', it.user, el('p', '', 'Could not load this creator. Try again later.'), button('opt', 'Close', close)); };
-    if (!api || !it.uid) return fail();
-    request(api, '/api/post/item_list/', { secUid: it.uid, count: 15, cursor: 0, coverFormat: 2 }, text => {
+    const fail = why => {
       if (panel !== mine) return;
-      let list = [];
-      try { list = JSON.parse(text).itemList.map(toItem).filter(Boolean); } catch (_) {}
-      if (!list.length) return fail();
-      open('wide', it.user, tiles(list));
-    });
+      open('side', title, el('p', '', `TikTok returned no videos (${why}). You may need to sign in under Profile.`),
+        ...(fallback ? [button('opt', 'Open TikTok search page', fallback)] : []), button('opt', 'Close', close));
+    };
+    const attempt = (n, tries) => {
+      if (panel !== mine) return;
+      if (!api) return tries < 30 ? setTimeout(() => attempt(n, tries + 1), 500) : fail('not ready');
+      const base = new URL('/', api), from = new URL(api).searchParams;
+      COMMON.forEach(k => { if (from.has(k)) base.searchParams.set(k, from.get(k)); });
+      request(base.href, path, variants[n], text => {
+        if (panel !== mine) return;
+        let j = null, list = [];
+        try { j = JSON.parse(text); } catch (_) {}
+        const raw = j?.itemList || j?.item_list || j?.data?.map(d => d.item) || [];
+        list = raw.map(toItem).filter(Boolean);
+        if (list.length) return open('wide', title, tiles(list));
+        if (variants[n + 1]) return attempt(n + 1, 0);
+        fail(j ? 'code ' + (j.statusCode ?? j.status_code ?? '?') : 'empty answer');
+      });
+    };
+    attempt(0, 0);
+  };
+  const creator = it => {
+    const params = { secUid: it.uid, count: 15, cursor: 0, coverFormat: 2, post_item_list_request_type: 0, needPinnedItemIds: true };
+    fetchGrid(it.user, '/api/post/item_list/', [{ ...params, device_platform: 'web_pc', from_page: 'user' }, params]);
   };
   const goSearch = q => {
     store('ot-searches', [q, ...load('ot-searches', []).filter(s => s !== q)].slice(0, 5));
-    location.href = '/search/video?q=' + encodeURIComponent(q);
+    const params = { keyword: q, offset: 0, count: 20 };
+    fetchGrid(q, '/api/search/item/full/', [{ ...params, device_platform: 'web_pc', from_page: 'search' }, params],
+      () => { location.href = '/search/video?q=' + encodeURIComponent(q); });
   };
   const search = () => {
     let q = '';
