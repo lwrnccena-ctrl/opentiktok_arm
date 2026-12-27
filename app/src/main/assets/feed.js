@@ -299,18 +299,26 @@
   #ot .bar{position:absolute;left:0;bottom:0;height:3px;background:#fe2c55}
   #ot nav{position:absolute;left:0;top:0;bottom:0;width:72px;padding:24px 12px;background:#121218;display:flex;flex-direction:column;gap:6px;overflow:hidden;transition:width .15s;z-index:2}
   #ot nav:focus-within{width:196px}
-  #ot nav h1{font-size:18px;margin:0 0 20px 12px;white-space:nowrap}
+  #ot nav h1{display:flex;align-items:center;gap:12px;font-size:16px;margin:0 0 20px 8px;white-space:nowrap}
+  #ot nav h1 span{opacity:0}
+  #ot nav:focus-within h1 span{opacity:1}
+  #ot .logo{width:32px;height:32px;flex:none;border-radius:9px;background:#fff;box-shadow:-2px -2px #25f4ee,2px 2px #fe2c55;display:grid;place-items:center}
+  #ot .logo svg{width:16px;height:16px;fill:#14141f;stroke:#14141f}
   #ot nav button{padding:12px 13px;border-radius:12px;color:#a5a5b2;font-weight:600;white-space:nowrap}
   #ot nav button span{opacity:0}
   #ot nav:focus-within button span{opacity:1}
-  #ot nav button.here{color:#fff;box-shadow:inset 3px 0 #fe2c55}
+  #ot nav button.here{color:#fff;background:#ffffff17}
+  #ot nav button.here svg{stroke:#fe2c55}
   #ot nav button:focus,#ot .opt:focus,#ot .key:focus{background:#fff;color:#000}
   #ot .rail{position:absolute;left:calc(50% + 28.125vh + 18px);bottom:16px;display:flex;flex-direction:column;gap:8px;transition:opacity .4s}
   #ot .act{flex-direction:column;gap:2px;width:60px;font-size:11px;color:#c9c9d2}
   #ot .act svg,#ot .act img{width:44px;height:44px;padding:11px;border-radius:50%;background:#22222c;fill:#fff;stroke:none;color:#fff}
   #ot .act img{padding:0}
-  #ot .act:focus svg,#ot .act:focus img{outline:3px solid #fff;transform:scale(1.1)}
-  #ot .act.on svg{background:#fff;fill:#fe2c55}
+  #ot .act.on svg{fill:#fe2c55}
+  #ot .act:focus svg{background:#fff;fill:#14141f;color:#14141f}
+  #ot .act.on:focus svg{fill:#fe2c55}
+  #ot .act:focus img{box-shadow:0 0 0 2px #fff}
+  #ot .act:focus span{color:#fff;font-weight:700}
   #ot .next,#ot .hint{position:absolute;right:24px;width:80px;text-align:right;color:#8a8a9a;font-size:11px;transition:opacity .4s}
   #ot .next{top:24px}
   #ot .next img{display:block;width:80px;height:106px;object-fit:cover;border-radius:8px;margin-top:8px}
@@ -339,7 +347,8 @@
   #ot .long{grid-column:span 3}
   #ot .recent{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
   #ot .splash{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;background:#0b0b0f;font-size:24px;font-weight:800;z-index:1}
-  #ot .splash i{width:76px;height:76px;border-radius:22px;background:#fff;color:#14141f;box-shadow:-5px -5px #25f4ee,5px 5px #fe2c55;display:grid;place-items:center;font-style:normal;animation:otbeat 1s infinite alternate}
+  #ot .splash .logo{width:76px;height:76px;border-radius:22px;box-shadow:-5px -5px #25f4ee,5px 5px #fe2c55;animation:otbeat 1s infinite alternate}
+  #ot .splash .logo svg{width:36px;height:36px}
   @keyframes otbeat{to{transform:scale(1.08)}}`;
 
   const wake = () => {
@@ -412,10 +421,13 @@
     next = el('div', 'next');
     popup = el('div', 'popup');
     splash = el('div', 'splash');
-    splash.append(el('i', '', '▶'), el('span', '', 'OpenTikTok'));
+    const logo = () => { const l = el('i', 'logo'); l.append(icon('play')); return l; };
+    splash.append(logo(), el('span', '', 'OpenTikTok'));
+    const brand = el('h1');
+    brand.append(logo(), el('span', '', 'OpenTikTok'));
     const nav = el('nav');
     const item = (text, ic, here, tap) => button(here ? 'here' : '', text, tap, ic);
-    nav.append(el('h1', '', '▶'),
+    nav.append(brand,
       item('For You', 'home', home, () => home ? (document.activeElement.blur(), playList(feed, 0)) : (location.href = '/foryou')),
       item('Following', 'follow', following, () => { location.href = '/following'; }),
       item('Search', 'search', searching, search), item('Saved', 'save', false, showSaved),
