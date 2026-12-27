@@ -4,6 +4,12 @@ import android.app.Activity;
 import android.content.Intent;
 import android.graphics.Color;
 import android.os.Bundle;
+import android.os.SystemClock;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.widget.FrameLayout;
 import android.webkit.*;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
@@ -14,6 +20,62 @@ import java.util.Scanner;
 public class MainActivity extends Activity {
     private static final String HOME = "https://www.tiktok.com/foryou";
     private WebView web;
+    private View dot;
+    private boolean pointer, held;
+    private float x, y;
+    private long downTime;
+
+    private void setPointer(boolean on) {
+        if (held) touch(MotionEvent.ACTION_UP);
+        held = false;
+        pointer = on;
+        x = web.getWidth() / 2f;
+        y = web.getHeight() / 2f;
+        dot.setVisibility(on ? View.VISIBLE : View.GONE);
+        place();
+    }
+
+    private void place() {
+        float half = 12 * getResources().getDisplayMetrics().density;
+        dot.setTranslationX(x - half);
+        dot.setTranslationY(y - half);
+        dot.setScaleX(held ? 0.7f : 1f);
+        dot.setScaleY(held ? 0.7f : 1f);
+    }
+
+    private void touch(int action) {
+        long now = SystemClock.uptimeMillis();
+        if (action == MotionEvent.ACTION_DOWN) downTime = now;
+        MotionEvent e = MotionEvent.obtain(downTime, now, action, x, y, 0);
+        e.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        web.dispatchTouchEvent(e);
+        e.recycle();
+    }
+
+    // While the pointer is up: arrows move it, OK presses and holds, OK again lets go.
+    @Override public boolean dispatchKeyEvent(KeyEvent e) {
+        int k = e.getKeyCode();
+        boolean ok = k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER;
+        boolean arrow = k >= KeyEvent.KEYCODE_DPAD_UP && k <= KeyEvent.KEYCODE_DPAD_RIGHT;
+        if (!pointer || !(ok || arrow)) return super.dispatchKeyEvent(e);
+        if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
+        if (ok) {
+            if (e.getRepeatCount() > 0) return true;
+            held = !held;
+            touch(held ? MotionEvent.ACTION_DOWN : MotionEvent.ACTION_UP);
+        } else {
+            float step = (4 + Math.min(e.getRepeatCount(), 8) * 2) * getResources().getDisplayMetrics().density;
+            if (k == KeyEvent.KEYCODE_DPAD_LEFT) x -= step;
+            if (k == KeyEvent.KEYCODE_DPAD_RIGHT) x += step;
+            if (k == KeyEvent.KEYCODE_DPAD_UP) y -= step;
+            if (k == KeyEvent.KEYCODE_DPAD_DOWN) y += step;
+            x = Math.max(0, Math.min(x, web.getWidth() - 1));
+            y = Math.max(0, Math.min(y, web.getHeight() - 1));
+            if (held) touch(MotionEvent.ACTION_MOVE);
+        }
+        place();
+        return true;
+    }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -21,7 +83,18 @@ public class MainActivity extends Activity {
         getWindow().setNavigationBarColor(Color.BLACK);
         web = new WebView(this);
         web.setBackgroundColor(Color.BLACK);
-        setContentView(web);
+        FrameLayout screen = new FrameLayout(this);
+        screen.addView(web);
+        dot = new View(this);
+        android.graphics.drawable.GradientDrawable circle = new android.graphics.drawable.GradientDrawable();
+        circle.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        circle.setColor(0xccfe2c55);
+        circle.setStroke(5, Color.WHITE);
+        dot.setBackground(circle);
+        int size = (int) (24 * getResources().getDisplayMetrics().density);
+        screen.addView(dot, new FrameLayout.LayoutParams(size, size));
+        dot.setVisibility(View.GONE);
+        setContentView(screen);
         web.requestFocus();
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().getDecorView().setSystemUiVisibility(5894); // full screen
@@ -39,6 +112,10 @@ public class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
 
         web.addJavascriptInterface(new Object() {
+            @JavascriptInterface public void cursor(boolean on) {
+                runOnUiThread(() -> setPointer(on));
+            }
+
             @JavascriptInterface public void share(String url) {
                 Intent i = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url);
                 startActivity(Intent.createChooser(i, "Share"));

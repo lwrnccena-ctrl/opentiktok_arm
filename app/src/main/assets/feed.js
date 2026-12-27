@@ -301,7 +301,28 @@
       button('opt', video()?.muted ? 'Sound: Off' : 'Sound: On', () => { const m = !video()?.muted; player.muted = m; settings(); }),
       row('Speed', [0.5, 1, 1.5, 2].map(n => button('opt' + (speed === n ? ' on' : ''), n + '×', () => { speed = n; if (video()) video().playbackRate = n; settings(); }))),
       row('Sleep timer', [15, 30, 60, 0].map(m => button('opt', m ? m + 'm' : 'Off', sleep(m)))),
-      button('opt', 'Close', close));
+      button('opt', 'Solve TikTok puzzle', () => showPage(true)), button('opt', 'Close', close));
+  };
+
+  // TikTok's puzzle check: show its page and let the remote drive a pointer, so you can solve it.
+  let verifying = false, automatic = false, gone = 0, ignoreUntil = 0;
+  const showPage = (on, auto) => {
+    verifying = on;
+    automatic = !!auto;
+    gone = 0;
+    if (on) { close(); video()?.pause(); }
+    root.style.display = on ? 'none' : '';
+    on ? document.body.style.setProperty('visibility', 'visible', 'important') : document.body.style.removeProperty('visibility');
+    window.phone?.cursor(on);
+    if (!on) video()?.play().catch(() => {});
+  };
+  const checkCaptcha = () => {
+    if (!document.body) return;
+    const found = [...document.querySelectorAll('[id*="captcha" i], [class*="captcha" i], iframe[src*="captcha"], iframe[src*="verify"]')]
+      .some(e => { const r = e.getBoundingClientRect(); return !root.contains(e) && r.width > 200 && r.height > 150 && getComputedStyle(e).display !== 'none'; });
+    if (found && !verifying && Date.now() > ignoreUntil) showPage(true, true);
+    else if (verifying && automatic && !found && ++gone > 2) { showPage(false); flash('Done. Try again'); }
+    else if (found) gone = 0;
   };
 
   const CSS = `
@@ -436,6 +457,7 @@
     }
   };
   window.otBack = () => {
+    if (verifying) { showPage(false); ignoreUntil = Date.now() + 60000; return true; }
     if (panel) { close(); return true; }
     if (items !== feed) { playList(feed, 0); return true; }
     return false;
@@ -473,9 +495,10 @@
       if (shown || panel) return;
       splash.remove();
       open('side', 'No videos yet', el('p', '', 'TikTok may need a check or sign-in.'),
-        button('opt', 'Show TikTok page', () => { close(); root.style.display = 'none'; document.body.style.setProperty('visibility', 'visible', 'important'); }), button('opt', 'Keep waiting', close));
+        button('opt', 'Show TikTok page', () => showPage(true)), button('opt', 'Keep waiting', close));
     }, 15000);
     setInterval(() => {
+      checkCaptcha();
       if (!root.isConnected) document.documentElement.append(root);
       document.querySelectorAll('video').forEach(v => { if (!root.contains(v) && v.getAttribute('src')) { v.pause(); v.removeAttribute('src'); v.load(); } });
       if (!feed.length) more();
