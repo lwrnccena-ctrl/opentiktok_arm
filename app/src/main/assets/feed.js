@@ -7,11 +7,11 @@
 
   const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (_) { return d; } };
   const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {} };
-  const feed = [], seen = new Set(), pool = new Map();
+  const feed = [], seen = new Set();
   const watched = new Set(load('ot-watched', [])), liked = new Set(load('ot-liked', []));
   let saved = load('ot-saved', []), auto = load('ot-auto', false), speed = 1, sleepAt = 0, sleepTimer;
   let items = feed, index = 0, shown = null, api = null, feedUrl = null, asking = false, wantNext = false;
-  let root, frame, info, rail, next, panel, popup, splash, idleTimer, okHeld = false;
+  let player, root, frame, info, rail, next, panel, popup, splash, idleTimer, okHeld = false;
 
   const el = (tag, cls, text) => {
     const e = document.createElement(tag);
@@ -45,11 +45,11 @@
   const toItem = raw => {
     const v = raw?.video;
     if (!v || raw.imagePost || raw.isAd || raw.liveRoomInfo) return null;
-    const best = (v.bitrateInfo || [])
-      .filter(b => b.CodecType === 'h264' && b.PlayAddr?.UrlList?.length && Math.min(b.PlayAddr.Width, b.PlayAddr.Height) <= 720)
-      .sort((a, b) => b.PlayAddr.Width - a.PlayAddr.Width)[0];
+    const size = b => Math.min(b.PlayAddr.Width, b.PlayAddr.Height);
+    const h264 = (v.bitrateInfo || []).filter(b => b.CodecType === 'h264' && b.PlayAddr?.UrlList?.length).sort((a, b) => size(a) - size(b));
+    const best = h264.filter(b => size(b) <= 576).pop() || h264[0];
     const src = best?.PlayAddr.UrlList[0] || v.playAddr, s = raw.statsV2 || raw.stats || {}, a = raw.author || {};
-    return src && { id: String(raw.id), src, cover: v.cover || v.originCover || '', user: a.uniqueId || '', uid: a.secUid || '',
+    return src && { id: String(raw.id), src, wide: (+v.width || 0) > (+v.height || 0) * 1.2, cover: v.cover || v.originCover || '', user: a.uniqueId || '', uid: a.secUid || '',
       avatar: a.avatarThumb || '', desc: raw.desc || '', music: raw.music?.title || 'original sound',
       likes: +s.diggCount || 0, comments: +s.commentCount || 0, saves: +s.collectCount || 0, shares: +s.shareCount || 0 };
   };
@@ -125,19 +125,21 @@
   };
 
   // ---- Player: the current video and the next two, loaded ahead ----
-  const video = () => pool.get(shown?.id);
-  const makeVideo = it => {
+  const video = () => shown ? player : null;
+  const shape = (wide, ratio) => {
+    root.classList.toggle('land', wide);
+    player.style.objectFit = wide && ratio > 1.6 ? 'cover' : 'contain';
+  };
+  const makePlayer = () => {
     const v = el('video');
     v.playsInline = true;
     v.preload = 'auto';
-    v.poster = it.cover;
-    v.src = it.src;
-    v.ontimeupdate = () => { if (v === video()) root.querySelector('.bar').style.width = (v.currentTime / v.duration * 100 || 0) + '%'; };
-    v.onwaiting = () => { if (v === video()) frame.classList.add('wait'); };
-    v.onplaying = () => { if (v === video()) frame.classList.remove('wait'); };
+    v.onloadedmetadata = () => shape(v.videoWidth > v.videoHeight * 1.2, v.videoWidth / v.videoHeight);
+    v.ontimeupdate = () => { root.querySelector('.bar').style.width = (v.currentTime / v.duration * 100 || 0) + '%'; };
+    v.onwaiting = () => frame.classList.add('wait');
+    v.onplaying = () => frame.classList.remove('wait');
     v.onended = () => go(1);
-    v.onerror = () => { if (v === video()) flash('Video unavailable'); };
-    frame.append(v);
+    v.onerror = () => { if (v.getAttribute('src')) flash('Video unavailable'); };
     return v;
   };
   const show = i => {
@@ -146,18 +148,14 @@
     shown = items[i];
     wantNext = false;
     splash.remove();
-    const near = items.slice(Math.max(0, i - 1), i + 3);
-    near.forEach(it => { if (!pool.has(it.id)) pool.set(it.id, makeVideo(it)); });
-    pool.forEach((v, id) => {
-      if (!near.some(it => it.id === id)) { v.removeAttribute('src'); v.load(); v.remove(); pool.delete(id); return; }
-      v.classList.toggle('on', id === shown.id);
-      if (id !== shown.id) v.pause();
-    });
-    const v = video();
-    v.currentTime = 0;
+    const v = player;
+    v.pause();
+    v.poster = shown.cover;
+    v.src = shown.src;
+    shape(shown.wide, 16 / 9);
     v.loop = !auto;
-    v.playbackRate = speed;
-    frame.classList.toggle('wait', v.readyState < 3);
+    v.defaultPlaybackRate = v.playbackRate = speed;
+    frame.classList.add('wait');
     if (!sleepAt || Date.now() < sleepAt) v.play().catch(() => {});
     const who = el('div', 'who'), pic = el('img');
     pic.src = shown.avatar;
@@ -275,7 +273,7 @@
     const row = (label, list) => { const d = el('div', 'row'); d.append(el('small', '', label), ...list); return d; };
     open('side', 'Settings',
       button('opt' + (auto ? ' on' : ''), 'Auto-scroll: ' + (auto ? 'On' : 'Off'), () => { auto = !auto; store('ot-auto', auto); const v = video(); if (v) v.loop = !auto; settings(); }),
-      button('opt', video()?.muted ? 'Sound: Off' : 'Sound: On', () => { const m = !video()?.muted; pool.forEach(v => { v.muted = m; }); settings(); }),
+      button('opt', video()?.muted ? 'Sound: Off' : 'Sound: On', () => { const m = !video()?.muted; player.muted = m; settings(); }),
       row('Speed', [0.5, 1, 1.5, 2].map(n => button('opt' + (speed === n ? ' on' : ''), n + '×', () => { speed = n; if (video()) video().playbackRate = n; settings(); }))),
       row('Sleep timer', [15, 30, 60, 0].map(m => button('opt', m ? m + 'm' : 'Off', sleep(m)))),
       button('opt', 'Close', close));
@@ -287,8 +285,7 @@
   #ot button{display:flex;align-items:center;gap:14px;background:none;border:0;color:inherit;font:inherit;outline:none}
   #ot svg{width:22px;height:22px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
   #ot .frame{position:absolute;top:0;bottom:0;left:calc(50% - 28.125vh);width:56.25vh;background:#000}
-  #ot video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0}
-  #ot video.on{opacity:1}
+  #ot video{position:absolute;inset:0;width:100%;height:100%}
   #ot .wait::before,#ot .skel{content:'';background:linear-gradient(100deg,#181820 30%,#2a2a35 50%,#181820 70%);background-size:200% 100%;animation:otsh 1.2s linear infinite}
   #ot .wait::before{position:absolute;left:0;right:0;top:0;height:3px;z-index:1}
   @keyframes otsh{to{background-position:-200% 0}}
@@ -327,6 +324,15 @@
   #ot .popup{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:18px 24px;border-radius:40px;background:#000b;font-size:16px;opacity:0;pointer-events:none;z-index:4}
   #ot .popup svg{width:48px;height:48px}
   #ot .popup.go{animation:otpop 1s}
+  #ot.land .frame{left:0;width:100%}
+  #ot.land .info{padding:60px 100px 22px 92px}
+  #ot.land .info p,#ot.land .info small{max-width:60%}
+  #ot.land .rail{z-index:2;left:auto;right:12px;text-shadow:0 1px 4px #000}
+  #ot.land .next,#ot.land .hint{display:none}
+  #ot.land nav{opacity:0}
+  #ot.land nav:focus-within{opacity:1}
+  #ot.land.idle .info{opacity:0}
+  #ot .info{transition:opacity .4s}
   @keyframes otpop{0%,70%{opacity:1}100%{opacity:0}}
   #ot .panel{position:absolute;top:0;bottom:0;right:0;background:#16161e;padding:24px;overflow:auto;z-index:3}
   #ot .side{width:280px}
@@ -415,7 +421,8 @@
     root.id = 'ot';
     frame = el('div', 'frame');
     info = el('div', 'info');
-    frame.append(info, el('div', 'bar'));
+    player = makePlayer();
+    frame.append(player, info, el('div', 'bar'));
     info.style.zIndex = 1;
     rail = el('div', 'rail');
     next = el('div', 'next');
@@ -432,7 +439,7 @@
       item('Following', 'follow', following, () => { location.href = '/following'; }),
       item('Search', 'search', searching, search), item('Saved', 'save', false, showSaved),
       item('Settings', 'gear', false, settings), item('Profile', 'user', false, () => { location.href = '/login/qrcode'; }));
-    root.append(el('style', '', CSS), frame, rail, next, el('div', 'hint', '▲▼ Videos\nOK Pause\n◀ Menu'), popup, splash, nav);
+    root.append(el('style', '', CSS + 'body{visibility:hidden!important}'), frame, rail, next, el('div', 'hint', '▲▼ Videos\nOK Pause\n◀ Menu'), popup, splash, nav);
     document.documentElement.append(root);
     wake();
     if (home) add(load('ot-next', []).filter(it => +new URL(it.src).searchParams.get('expire') > Date.now() / 1000 + 600));
@@ -441,11 +448,11 @@
       if (shown || panel) return;
       splash.remove();
       open('side', 'No videos yet', el('p', '', 'TikTok may need a check or sign-in.'),
-        button('opt', 'Show TikTok page', () => { close(); root.style.display = 'none'; }), button('opt', 'Keep waiting', close));
+        button('opt', 'Show TikTok page', () => { close(); root.style.display = 'none'; document.body.style.setProperty('visibility', 'visible', 'important'); }), button('opt', 'Keep waiting', close));
     }, 15000);
     setInterval(() => {
       if (!root.isConnected) document.documentElement.append(root);
-      document.querySelectorAll('video').forEach(v => { if (!root.contains(v)) { v.muted = true; v.pause(); } });
+      document.querySelectorAll('video').forEach(v => { if (!root.contains(v) && v.getAttribute('src')) { v.pause(); v.removeAttribute('src'); v.load(); } });
       if (!feed.length) more();
     }, 1000);
   };
