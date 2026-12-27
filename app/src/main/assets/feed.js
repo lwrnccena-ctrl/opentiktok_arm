@@ -2,13 +2,16 @@
   if (window.top !== window || window.otFeed) return;
   window.otFeed = true;
   const path = location.pathname;
-  const home = /^\/(foryou)?\/?$/.test(path);
-  if (!home && !/^\/(following|search)/.test(path)) return;
+  const home = /^\/(foryou)?\/?$/.test(path), following = path.startsWith('/following'), searching = path.startsWith('/search');
+  if (!home && !following && !searching) return;
 
-  const KEY = 'ot-next', seen = new Set(), items = [];
-  const liked = new Set(JSON.parse(localStorage.getItem('ot-liked') || '[]'));
-  const watched = new Set(JSON.parse(localStorage.getItem('ot-watched') || '[]'));
-  let current = 0, muted = false, feedUrl = null, asking = false, root, list, spinner;
+  const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (_) { return d; } };
+  const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {} };
+  const feed = [], seen = new Set(), pool = new Map();
+  const watched = new Set(load('ot-watched', [])), liked = new Set(load('ot-liked', []));
+  let saved = load('ot-saved', []), auto = load('ot-auto', false), speed = 1, sleepAt = 0, sleepTimer;
+  let items = feed, index = 0, shown = null, api = null, feedUrl = null, asking = false, wantNext = false;
+  let root, frame, info, rail, next, panel, popup, splash, idleTimer, okHeld = false;
 
   const el = (tag, cls, text) => {
     const e = document.createElement(tag);
@@ -16,50 +19,73 @@
     if (text) e.textContent = text;
     return e;
   };
+  const icons = {
+    home: 'M3 11l9-8 9 8v10h-6v-6H9v6H3z', follow: 'M9 11a4 4 0 100-8 4 4 0 000 8zM2 21c0-4 3-6 7-6s7 2 7 6M17 8v6M14 11h6',
+    search: 'M11 18a7 7 0 100-14 7 7 0 000 14zM21 21l-5-5', user: 'M12 12a4 4 0 100-8 4 4 0 000 8zM4 21c0-4 4-6 8-6s8 2 8 6',
+    gear: 'M4 6h16M4 12h16M4 18h16M9 4v4M15 10v4M8 16v4', save: 'M6 3h12v18l-6-4-6 4z',
+    heart: 'M12 21C5 16 2 12.5 2 8.5 2 5.4 4.4 3 7.4 3c1.9 0 3.6 1 4.6 2.6C13 4 14.7 3 16.6 3 19.6 3 22 5.4 22 8.5c0 4-3 7.5-10 12.5z',
+    chat: 'M21 12a9 8 0 01-13 7l-5 2 2-5a8 8 0 1116-4z', share: 'M13 4l8 8-8 8v-5C7 15 4 17 3 20c0-7 3-11 10-11z',
+    pause: 'M7 5v14M17 5v14', play: 'M7 4l13 8-13 8z' };
+  const icon = name => {
+    const ns = 'http://www.w3.org/2000/svg', s = document.createElementNS(ns, 'svg'), p = document.createElementNS(ns, 'path');
+    s.setAttribute('viewBox', '0 0 24 24');
+    p.setAttribute('d', icons[name]);
+    s.append(p);
+    return s;
+  };
+  const button = (cls, text, tap, ic) => {
+    const b = el('button', cls);
+    if (ic) b.append(icon(ic));
+    b.append(el('span', '', text));
+    b.onclick = () => tap(b);
+    return b;
+  };
   const short = n => new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(n || 0);
 
   const toItem = raw => {
-    const v = raw.video;
+    const v = raw?.video;
     if (!v || raw.imagePost || raw.isAd || raw.liveRoomInfo) return null;
-    // Up to 720p H.264: sharp on a phone and quick to start.
     const best = (v.bitrateInfo || [])
       .filter(b => b.CodecType === 'h264' && b.PlayAddr?.UrlList?.length && Math.min(b.PlayAddr.Width, b.PlayAddr.Height) <= 720)
       .sort((a, b) => b.PlayAddr.Width - a.PlayAddr.Width)[0];
-    const src = best?.PlayAddr.UrlList[0] || v.playAddr;
-    const s = raw.statsV2 || raw.stats || {}, a = raw.author || {};
-    return src && { id: String(raw.id), src, cover: v.cover || v.originCover || '', user: a.uniqueId || '',
+    const src = best?.PlayAddr.UrlList[0] || v.playAddr, s = raw.statsV2 || raw.stats || {}, a = raw.author || {};
+    return src && { id: String(raw.id), src, cover: v.cover || v.originCover || '', user: a.uniqueId || '', uid: a.secUid || '',
       avatar: a.avatarThumb || '', desc: raw.desc || '', music: raw.music?.title || 'original sound',
-      likes: +s.diggCount || 0, comments: +s.commentCount || 0, shares: +s.shareCount || 0 };
+      likes: +s.diggCount || 0, comments: +s.commentCount || 0, saves: +s.collectCount || 0, shares: +s.shareCount || 0 };
   };
 
   const add = found => {
     for (const it of found) {
       if (!it || seen.has(it.id) || (home && watched.has(it.id))) continue;
       seen.add(it.id);
-      items.push(it);
-      if (list) render(it);
+      feed.push(it);
     }
-    if (items.length && spinner) { spinner.remove(); spinner = null; activate(current); }
+    if (!root || items !== feed || !feed.length) return;
+    if (!shown) show(0);
+    else if (wantNext && feed[index + 1]) show(index + 1);
+    else upNext();
   };
-
-  const collect = data => {
+  const read = text => {
     const out = [];
     const walk = (o, d) => {
       if (!o || typeof o !== 'object' || d > 8) return;
       if (o.id && o.video) out.push(toItem(o));
       else Object.values(o).forEach(x => walk(x, d + 1));
     };
-    walk(data, 0);
+    try { walk(JSON.parse(text), 0); } catch (_) {}
     add(out);
   };
-  const read = text => { try { collect(JSON.parse(text)); } catch (_) {} };
 
   // Listen to TikTok's own requests, and stop its hidden player from downloading videos.
+  const note = url => {
+    if (url.includes('/api/') && url.includes('aid=')) api = new URL(url, location.href).href;
+    if (url.includes('/api/recommend/item_list/')) feedUrl = new URL(url, location.href).href;
+  };
   const fetch0 = window.fetch;
-  window.fetch = function (input, init) {
+  window.fetch = function (input) {
     const url = typeof input === 'string' ? input : input?.url || String(input);
     if (/\/video\/tos\//.test(url)) return new Promise(() => {});
-    if (url.includes('/api/recommend/item_list/')) feedUrl = new URL(url, location.href).href;
+    note(url);
     return fetch0.apply(this, arguments).then(r => {
       if (r.url.includes('/api/')) r.clone().text().then(read).catch(() => {});
       return r;
@@ -68,245 +94,358 @@
   const send = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.send = function () {
     this.addEventListener('load', () => {
-      if (this.responseURL.includes('/api/') && (!this.responseType || this.responseType === 'text')) read(this.responseText);
+      if (this.otOwn || !this.responseURL.includes('/api/') || (this.responseType && this.responseType !== 'text')) return;
+      note(this.responseURL);
+      read(this.responseText);
     });
     return send.apply(this, arguments);
   };
 
+  // A request like TikTok's own, without the old signature, so it gets signed again.
+  const request = (base, path, params, done) => {
+    const u = new URL(base);
+    u.pathname = path;
+    ['X-Bogus', 'X-Gnarly', 'X-Dynosaur', 'msToken'].forEach(k => u.searchParams.delete(k));
+    Object.entries(params).forEach(([k, v]) => u.searchParams.set(k, v));
+    const x = new XMLHttpRequest();
+    x.otOwn = true;
+    x.open('GET', u.href);
+    x.withCredentials = true;
+    x.onloadend = () => done(x.responseText);
+    x.send();
+  };
   const more = () => {
     if (asking) return;
     asking = true;
     setTimeout(() => { asking = false; }, 2500);
-    if (home && feedUrl) {
-      const u = new URL(feedUrl);
-      ['X-Bogus', 'X-Gnarly', 'X-Dynosaur', 'msToken'].forEach(k => u.searchParams.delete(k));
-      const x = new XMLHttpRequest();
-      x.open('GET', u.href);
-      x.withCredentials = true;
-      x.send();
-    }
+    if (home && feedUrl) request(feedUrl, '/api/recommend/item_list/', {}, read);
     for (const e of [document.scrollingElement, ...document.querySelectorAll('body main, body div')]) {
       if (e && !root.contains(e) && e.scrollHeight > e.clientHeight + 200) e.scrollBy(0, e.clientHeight);
     }
   };
 
-  const activate = i => {
-    current = i;
-    if (home && items[i]) {
-      watched.add(items[i].id);
-      localStorage.setItem('ot-watched', JSON.stringify([...watched].slice(-1000)));
-    }
-    [...list.querySelectorAll('section')].forEach((s, n) => {
-      const v = s.querySelector('video'), it = items[n], near = n >= i - 1 && n <= i + 2;
-      if (near && !v.getAttribute('src')) { v.preload = 'auto'; v.src = it.src; }
-      if (!near && v.getAttribute('src')) { v.removeAttribute('src'); v.load(); }
-      if (n !== i) return v.pause();
-      v.muted = muted;
-      v.play().catch(() => { v.muted = true; v.play().catch(() => {}); });
-    });
-    if (home) localStorage.setItem(KEY, JSON.stringify(items.slice(i + 1, i + 7)));
-    if (items.length - i < 5) more();
-  };
-
-  const button = (icon, label, tap) => {
-    const b = el('button', 'act');
-    b.append(el('i', '', icon), el('span', '', label));
-    b.onclick = () => tap(b);
-    return b;
-  };
-
-  const render = it => {
-    const s = el('section'), v = el('video'), rail = el('div', 'rail'), info = el('div', 'info'), bar = el('div', 'bar');
-    v.loop = v.playsInline = true;
+  // ---- Player: the current video and the next two, loaded ahead ----
+  const video = () => pool.get(shown?.id);
+  const makeVideo = it => {
+    const v = el('video');
+    v.playsInline = true;
+    v.preload = 'auto';
     v.poster = it.cover;
-    v.preload = 'none';
-    v.ontimeupdate = () => { bar.style.width = (v.currentTime / v.duration * 100 || 0) + '%'; };
-    v.onerror = () => { if (v.getAttribute('src')) info.firstChild.textContent = 'Video unavailable, swipe up'; };
-    const like = on => {
-      on ? liked.add(it.id) : liked.delete(it.id);
-      heart.classList.toggle('on', on);
-      localStorage.setItem('ot-liked', JSON.stringify([...liked].slice(-500)));
+    v.src = it.src;
+    v.ontimeupdate = () => { if (v === video()) root.querySelector('.bar').style.width = (v.currentTime / v.duration * 100 || 0) + '%'; };
+    v.onwaiting = () => { if (v === video()) frame.classList.add('wait'); };
+    v.onplaying = () => { if (v === video()) frame.classList.remove('wait'); };
+    v.onended = () => go(1);
+    v.onerror = () => { if (v === video()) flash('Video unavailable'); };
+    frame.append(v);
+    return v;
+  };
+  const show = i => {
+    if (!items[i]) return;
+    index = i;
+    shown = items[i];
+    wantNext = false;
+    splash.remove();
+    const near = items.slice(Math.max(0, i - 1), i + 3);
+    near.forEach(it => { if (!pool.has(it.id)) pool.set(it.id, makeVideo(it)); });
+    pool.forEach((v, id) => {
+      if (!near.some(it => it.id === id)) { v.removeAttribute('src'); v.load(); v.remove(); pool.delete(id); return; }
+      v.classList.toggle('on', id === shown.id);
+      if (id !== shown.id) v.pause();
+    });
+    const v = video();
+    v.currentTime = 0;
+    v.loop = !auto;
+    v.playbackRate = speed;
+    frame.classList.toggle('wait', v.readyState < 3);
+    if (!sleepAt || Date.now() < sleepAt) v.play().catch(() => {});
+    const who = el('div', 'who'), pic = el('img');
+    pic.src = shown.avatar;
+    who.append(pic, el('b', '', shown.user));
+    info.replaceChildren(who, el('p', '', shown.desc), el('small', '', '♫ ' + shown.music));
+    drawRail();
+    upNext();
+    if (home && items === feed) {
+      watched.add(shown.id);
+      store('ot-watched', [...watched].slice(-1000));
+      store('ot-next', feed.slice(i + 1, i + 7));
+    }
+    if (items === feed && feed.length - i < 5) more();
+  };
+  const go = by => {
+    if (items[index + by]) show(index + by);
+    else if (by > 0 && items === feed) { wantNext = true; flash('Loading more…'); more(); }
+  };
+  const upNext = () => next.replaceChildren(el('small', '', items[index + 1] ? 'UP NEXT' : ''),
+    ...items.slice(index + 1, index + 3).map(it => { const i = el('img'); i.src = it.cover; return i; }));
+
+  const drawRail = () => {
+    const it = shown, had = rail.contains(document.activeElement) ? [...rail.children].indexOf(document.activeElement) : -1;
+    const who = button('act face', 'Creator', () => creator(it));
+    const pic = el('img');
+    pic.src = it.avatar;
+    who.prepend(pic);
+    const heart = button('act' + (liked.has(it.id) ? ' on' : ''), short(it.likes), like, 'heart');
+    const keep = button('act' + (saved.some(s => s.id === it.id) ? ' on' : ''), short(it.saves), () => {
+      saved = saved.some(s => s.id === it.id) ? saved.filter(s => s.id !== it.id) : [it, ...saved].slice(0, 60);
+      store('ot-saved', saved);
+      drawRail();
+    }, 'save');
+    const chat = button('act', short(it.comments), () => {}, 'chat'), share = button('act', short(it.shares), () => {}, 'share');
+    chat.disabled = share.disabled = true;
+    rail.replaceChildren(who, heart, chat, keep, share);
+    if (had >= 0) rail.children[had].focus();
+  };
+  const like = () => {
+    liked.has(shown.id) ? liked.delete(shown.id) : liked.add(shown.id);
+    store('ot-liked', [...liked].slice(-500));
+    drawRail();
+  };
+  const flash = what => {
+    popup.replaceChildren(icons[what] ? icon(what) : el('span', '', what));
+    popup.className = 'popup';
+    void popup.offsetWidth;
+    popup.className = 'popup go';
+  };
+
+  // ---- Panels ----
+  const close = () => { panel?.remove(); panel = null; document.activeElement?.blur(); };
+  const open = (cls, title, ...content) => {
+    close();
+    panel = el('div', 'panel ' + cls);
+    panel.append(el('h2', '', title), ...content);
+    root.append(panel);
+    panel.querySelector('button')?.focus();
+  };
+  const playList = (list, i) => {
+    close();
+    items = list;
+    shown = null;
+    show(i);
+  };
+  const tiles = list => {
+    const grid = el('div', 'grid');
+    list.forEach((it, i) => {
+      const b = button('tile', it.desc.slice(0, 30), () => playList(list, i)), img = el('img');
+      img.src = it.cover;
+      b.prepend(img);
+      grid.append(b);
+    });
+    return grid;
+  };
+  const showSaved = () => saved.length ? open('wide', 'Saved', tiles(saved))
+    : open('side', 'Saved', el('p', '', 'Press the bookmark on a video to keep it here.'), button('opt', 'Close', close));
+  const creator = it => {
+    const skeleton = el('div', 'grid');
+    for (let i = 0; i < 10; i++) skeleton.append(el('i', 'skel'));
+    open('wide', it.user, skeleton, button('opt', 'Close', close));
+    const mine = panel;
+    const fail = () => { if (panel === mine) open('side', it.user, el('p', '', 'Could not load this creator. Try again later.'), button('opt', 'Close', close)); };
+    if (!api || !it.uid) return fail();
+    request(api, '/api/post/item_list/', { secUid: it.uid, count: 15, cursor: 0, coverFormat: 2 }, text => {
+      if (panel !== mine) return;
+      let list = [];
+      try { list = JSON.parse(text).itemList.map(toItem).filter(Boolean); } catch (_) {}
+      if (!list.length) return fail();
+      open('wide', it.user, tiles(list));
+    });
+  };
+  const goSearch = q => {
+    store('ot-searches', [q, ...load('ot-searches', []).filter(s => s !== q)].slice(0, 5));
+    location.href = '/search/video?q=' + encodeURIComponent(q);
+  };
+  const search = () => {
+    let q = '';
+    const typed = el('div', 'typed', 'Type to search'), keys = el('div', 'keys'), recent = el('div', 'recent');
+    const type = text => { q = text; typed.textContent = q || 'Type to search'; };
+    [...'abcdefghijklmnopqrstuvwxyz1234567890'].forEach(c => keys.append(button('key', c, () => type(q + c))));
+    keys.append(button('key long', 'Space', () => type(q + ' ')), button('key long', 'Delete', () => type(q.slice(0, -1))),
+      button('key long', 'Search', () => q.trim() && goSearch(q.trim())), button('key long', 'Close', close));
+    load('ot-searches', []).forEach(s => recent.append(button('opt', s, () => goSearch(s))));
+    open('wide', 'Search', typed, keys, recent);
+  };
+  const settings = () => {
+    const sleep = m => () => {
+      clearTimeout(sleepTimer);
+      sleepAt = m ? Date.now() + m * 60000 : 0;
+      if (m) sleepTimer = setTimeout(() => { video()?.pause(); open('side', 'Sleep timer ended', button('opt', 'Keep watching', () => { sleepAt = 0; close(); video()?.play(); })); }, m * 60000);
+      close();
+      flash(m ? `Stops in ${m} min` : 'Timer off');
     };
-    const heart = button('♥', short(it.likes), () => like(!liked.has(it.id)));
-    heart.classList.toggle('on', liked.has(it.id));
-    let last = 0, timer;
-    v.onclick = () => {
-      const now = Date.now();
-      clearTimeout(timer);
-      if (now - last < 280) like(true);
-      else timer = setTimeout(() => { v.paused ? v.play() : v.pause(); }, 280);
-      last = now;
-    };
-    const avatar = el('img', 'avatar');
-    avatar.src = it.avatar;
-    rail.append(avatar, heart,
-      button('💬', short(it.comments), () => {}),
-      button('➦', short(it.shares), () => {}),
-      button('🔊', 'Sound', () => { muted = !muted; v.muted = muted; }));
-    rail.children[2].disabled = rail.children[3].disabled = true;
-    info.append(el('b', '', '@' + it.user), el('p', '', it.desc), el('small', '', '♫ ' + it.music));
-    const bg = el('div', 'bg');
-    bg.style.backgroundImage = `url("${it.cover}")`;
-    s.append(bg, v, rail, info, bar);
-    list.append(s);
+    const row = (label, list) => { const d = el('div', 'row'); d.append(el('small', '', label), ...list); return d; };
+    open('side', 'Settings',
+      button('opt' + (auto ? ' on' : ''), 'Auto-scroll: ' + (auto ? 'On' : 'Off'), () => { auto = !auto; store('ot-auto', auto); const v = video(); if (v) v.loop = !auto; settings(); }),
+      button('opt', video()?.muted ? 'Sound: Off' : 'Sound: On', () => { const m = !video()?.muted; pool.forEach(v => { v.muted = m; }); settings(); }),
+      row('Speed', [0.5, 1, 1.5, 2].map(n => button('opt' + (speed === n ? ' on' : ''), n + '×', () => { speed = n; if (video()) video().playbackRate = n; settings(); }))),
+      row('Sleep timer', [15, 30, 60, 0].map(m => button('opt', m ? m + 'm' : 'Off', sleep(m)))),
+      button('opt', 'Close', close));
   };
 
   const CSS = `
-  #ot{position:fixed;inset:0;z-index:2147483647;background:#000;color:#fff;font:14px/1.4 system-ui,sans-serif}
-  #ot *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
-  #ot .list{position:absolute;inset:0 0 58px;overflow-y:scroll;scroll-snap-type:y mandatory}
-  #ot section{position:relative;height:100%;scroll-snap-align:start;scroll-snap-stop:always;overflow:hidden}
-  #ot video{width:100%;height:100%;object-fit:contain}
-  #ot .info{position:absolute;left:0;right:0;bottom:0;padding:60px 80px 16px 14px;pointer-events:none;
-    background:linear-gradient(transparent,#000b);text-shadow:0 1px 3px #000}
-  #ot .info p{margin:4px 0;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
-  #ot .rail{position:absolute;right:8px;bottom:24px;z-index:1;display:flex;flex-direction:column;gap:14px;align-items:center}
-  #ot .avatar{width:46px;height:46px;border-radius:50%;border:2px solid #fff;background:#333}
-  #ot button{background:none;border:0;color:#fff;font:inherit}
-  #ot .act{display:flex;flex-direction:column;align-items:center;gap:3px;font-size:12px;text-shadow:0 1px 3px #000}
-  #ot .act i{font-style:normal;font-size:23px;width:46px;height:46px;border-radius:50%;display:grid;place-items:center;
-    background:#ffffff22;backdrop-filter:blur(12px)}
-  #ot .act.on i{color:#fe2c55;background:#fff}
-  #ot .bar{position:absolute;left:0;bottom:0;height:2px;background:#fff}
-  #ot .top{position:absolute;top:10px;left:0;right:0;display:flex;justify-content:center;gap:24px;text-shadow:0 1px 4px #000}
-  #ot .top button{font-size:16px;font-weight:600;opacity:.6;padding:6px 0}
-  #ot .top button.on{opacity:1;border-bottom:3px solid #fff;border-radius:2px}
-  #ot nav{position:absolute;left:0;right:0;bottom:0;height:58px;display:flex;border-top:1px solid #ffffff1a}
-  #ot nav button{flex:1;font-size:11px;font-weight:600;opacity:.6}
-  #ot nav button.on{opacity:1}
-  #ot nav button::first-line{font-size:22px}
-  #ot .spin{position:absolute;top:45%;left:0;right:0;text-align:center}
-  #ot .spin button{display:block;margin:20px auto;padding:10px 18px;border-radius:24px;background:#fe2c55}
-  #ot .list{inset:0;overflow:hidden}
-  #ot .top{display:none}
-  #ot .bg{position:absolute;inset:-40px;background-size:cover;background-position:center;filter:blur(36px) brightness(.35)}
-  #ot video{position:absolute;top:16px;left:calc(50% - 28.125vh);width:56.25vh;height:calc(100% - 32px);border-radius:18px;background:#000}
-  #ot nav{top:0;right:auto;width:180px;height:auto;flex-direction:column;justify-content:center;gap:8px;border:0;padding:0 20px;background:linear-gradient(90deg,#000a,transparent)}
-  #ot nav button{flex:none;padding:8px;border-radius:14px}
-  #ot .info{left:calc(50% + 28.125vh + 24px);right:24px;bottom:100px;padding:0;background:none;font-size:16px}
-  #ot .info b{font-size:20px}
-  #ot .rail{left:calc(50% + 28.125vh + 24px);right:auto;bottom:20px;flex-direction:row;align-items:flex-start;gap:14px}
-  #ot .avatar{width:46px;height:46px}
-  #ot .act i{width:46px;height:46px;font-size:21px;backdrop-filter:none}
-  #ot .bar{left:calc(50% - 28.125vh + 18px);bottom:16px;max-width:calc(56.25vh - 36px);height:3px}
-  #ot button:focus{outline:none}
-  #ot nav button:focus,#ot .spin button:focus{background:#fff;color:#000;opacity:1}
-  #ot .act:focus i{outline:3px solid #fff;transform:scale(1.15)}
-  #ot input{position:absolute;top:52px;left:16px;right:16px;width:calc(100% - 32px);padding:12px 18px;border-radius:24px;
-    border:0;background:#222e;color:#fff;font:inherit}`;
+  #ot{position:fixed;inset:0;z-index:2147483647;background:#0b0b0f;color:#fff;font:14px/1.4 Roboto,system-ui,sans-serif;overflow:hidden}
+  #ot *{box-sizing:border-box;margin:0;padding:0}
+  #ot button{display:flex;align-items:center;gap:14px;background:none;border:0;color:inherit;font:inherit;outline:none}
+  #ot svg{width:22px;height:22px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+  #ot .frame{position:absolute;top:0;bottom:0;left:calc(50% - 28.125vh);width:56.25vh;background:#000}
+  #ot video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0}
+  #ot video.on{opacity:1}
+  #ot .wait::before,#ot .skel{content:'';background:linear-gradient(100deg,#181820 30%,#2a2a35 50%,#181820 70%);background-size:200% 100%;animation:otsh 1.2s linear infinite}
+  #ot .wait::before{position:absolute;left:0;right:0;top:0;height:3px;z-index:1}
+  @keyframes otsh{to{background-position:-200% 0}}
+  #ot .info{position:absolute;left:0;right:0;bottom:0;padding:70px 18px 22px;background:linear-gradient(transparent,#000d)}
+  #ot .who{display:flex;gap:10px;align-items:center}
+  #ot .who img{width:36px;height:36px;border-radius:50%;border:2px solid #fff}
+  #ot .info p{margin:8px 0;max-height:4.2em;overflow:hidden}
+  #ot .bar{position:absolute;left:0;bottom:0;height:3px;background:#fe2c55}
+  #ot nav{position:absolute;left:0;top:0;bottom:0;width:72px;padding:24px 12px;background:#121218;display:flex;flex-direction:column;gap:6px;overflow:hidden;transition:width .15s;z-index:2}
+  #ot nav:focus-within{width:196px}
+  #ot nav h1{font-size:18px;margin:0 0 20px 12px;white-space:nowrap}
+  #ot nav button{padding:12px 13px;border-radius:12px;color:#a5a5b2;font-weight:600;white-space:nowrap}
+  #ot nav button span{opacity:0}
+  #ot nav:focus-within button span{opacity:1}
+  #ot nav button.here{color:#fff;box-shadow:inset 3px 0 #fe2c55}
+  #ot nav button:focus,#ot .opt:focus,#ot .key:focus{background:#fff;color:#000}
+  #ot .rail{position:absolute;left:calc(50% + 28.125vh + 18px);bottom:16px;display:flex;flex-direction:column;gap:8px;transition:opacity .4s}
+  #ot .act{flex-direction:column;gap:2px;width:60px;font-size:11px;color:#c9c9d2}
+  #ot .act svg,#ot .act img{width:44px;height:44px;padding:11px;border-radius:50%;background:#22222c;fill:#fff;stroke:none;color:#fff}
+  #ot .act img{padding:0}
+  #ot .act:focus svg,#ot .act:focus img{outline:3px solid #fff;transform:scale(1.1)}
+  #ot .act.on svg{background:#fff;fill:#fe2c55}
+  #ot .next,#ot .hint{position:absolute;right:24px;width:80px;text-align:right;color:#8a8a9a;font-size:11px;transition:opacity .4s}
+  #ot .next{top:24px}
+  #ot .next img{display:block;width:80px;height:106px;object-fit:cover;border-radius:8px;margin-top:8px}
+  #ot .hint{bottom:20px;white-space:pre-line;line-height:2}
+  #ot.idle .next,#ot.idle .hint,#ot.idle .rail:not(:focus-within){opacity:0}
+  #ot .popup{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:18px 24px;border-radius:40px;background:#000b;font-size:16px;opacity:0;pointer-events:none;z-index:4}
+  #ot .popup svg{width:48px;height:48px}
+  #ot .popup.go{animation:otpop 1s}
+  @keyframes otpop{0%,70%{opacity:1}100%{opacity:0}}
+  #ot .panel{position:absolute;top:0;bottom:0;right:0;background:#16161e;padding:24px;overflow:auto;z-index:3}
+  #ot .side{width:280px}
+  #ot .wide{left:72px}
+  #ot h2{font-size:20px;margin-bottom:16px}
+  #ot .opt{padding:9px 14px;border-radius:10px;margin-bottom:6px}
+  #ot .opt.on{box-shadow:inset 0 0 0 2px #fe2c55}
+  #ot .row{display:flex;flex-wrap:wrap;gap:4px;margin:8px 0}
+  #ot .row small{width:100%;color:#8a8a9a}
+  #ot .grid{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;padding:4px}
+  #ot .tile{flex-direction:column;gap:4px;font-size:11px;height:190px;overflow:hidden;border-radius:10px}
+  #ot .tile img{width:100%;height:164px;object-fit:cover;border-radius:8px;border:3px solid transparent}
+  #ot .tile:focus img{border-color:#fff}
+  #ot .skel{display:block;height:170px;border-radius:8px}
+  #ot .typed{font-size:22px;padding:10px 0 16px}
+  #ot .keys{display:grid;grid-template-columns:repeat(12,1fr);gap:6px}
+  #ot .key{justify-content:center;height:40px;border-radius:8px;background:#262632}
+  #ot .long{grid-column:span 3}
+  #ot .recent{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+  #ot .splash{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;background:#0b0b0f;font-size:24px;font-weight:800;z-index:1}
+  #ot .splash i{width:76px;height:76px;border-radius:22px;background:#fff;color:#14141f;box-shadow:-5px -5px #25f4ee,5px 5px #fe2c55;display:grid;place-items:center;font-style:normal;animation:otbeat 1s infinite alternate}
+  @keyframes otbeat{to{transform:scale(1.08)}}`;
 
-  const go = url => { location.href = url; };
-  const tab = (text, on, tap) => {
-    const b = el('button', on ? 'on' : '', text);
-    b.onclick = tap;
-    return b;
+  const wake = () => {
+    root.classList.remove('idle');
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => root.classList.add('idle'), 5000);
   };
-  const search = () => {
-    const box = el('input');
-    box.type = 'search';
-    box.placeholder = 'Search videos';
-    box.onkeydown = e => { if (e.key === 'Enter' && box.value.trim()) go('/search/video?q=' + encodeURIComponent(box.value.trim())); };
-    root.append(box);
-    box.focus();
+  // Moves the focus to the nearest button in the direction pressed.
+  const move = (box, key) => {
+    const from = document.activeElement.getBoundingClientRect();
+    const [x, y] = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[key];
+    let best, score = Infinity;
+    box.querySelectorAll('button:not([disabled])').forEach(b => {
+      const r = b.getBoundingClientRect();
+      const dx = r.x + r.width / 2 - from.x - from.width / 2, dy = r.y + r.height / 2 - from.y - from.height / 2;
+      const ahead = dx * x + dy * y, aside = Math.abs(dx * y) + Math.abs(dy * x);
+      if (ahead > 4 && ahead + aside * 3 < score) { best = b; score = ahead + aside * 3; }
+    });
+    best?.focus();
+    best?.scrollIntoView({ block: 'nearest' });
+    return !!best;
+  };
+  const onKey = e => {
+    const k = e.key;
+    if (!root || root.style.display === 'none' || !(k.startsWith('Arrow') || k === 'Enter')) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    wake();
+    const a = document.activeElement, nav = root.querySelector('nav');
+    const box = panel || (nav.contains(a) ? nav : rail.contains(a) ? rail : null);
+    if (box) {
+      if (k === 'Enter') { if (!e.repeat && box.contains(a)) a.click(); }
+      else if (!box.contains(a)) box.querySelector('button')?.focus();
+      else if (!move(box, k)) {
+        if (box === nav && k === 'ArrowRight' || box === rail && k === 'ArrowLeft') a.blur();
+        else if (box === panel && k === 'ArrowLeft') close();
+      }
+    } else if (k === 'ArrowUp') go(-1);
+    else if (k === 'ArrowDown') go(1);
+    else if (k === 'ArrowLeft') nav.querySelector('.here, button').focus();
+    else if (k === 'ArrowRight') rail.children[1]?.focus();
+    else if (shown) {
+      if (!e.repeat) {
+        okHeld = false;
+        const v = video();
+        flash(v.paused ? 'play' : 'pause');
+        v.paused ? v.play() : v.pause();
+      } else if (!okHeld) {
+        okHeld = true;
+        if (!liked.has(shown.id)) like();
+        flash('heart');
+        video().play();
+      }
+    }
+  };
+  window.otBack = () => {
+    if (panel) { close(); return true; }
+    if (items !== feed) { playList(feed, 0); return true; }
+    return false;
   };
 
   const mount = () => {
     root = el('div');
     root.id = 'ot';
-    list = el('div', 'list');
-    const top = el('div', 'top'), nav = el('nav');
-    const following = path.startsWith('/following'), searching = path.startsWith('/search');
-    top.append(tab('Following', following, () => go('/following')), tab('For You', home, () => go('/foryou')));
-    nav.style.whiteSpace = 'pre-line';
-    nav.append(tab('⌂\nFor You', home, () => go('/foryou')), tab('♡\nFollowing', following, () => go('/following')), tab('⌕\nSearch', searching, search),
-      tab('☺\nSign in', false, () => go('/login/qrcode')));
-    spinner = el('div', 'spin', 'Loading…');
-    root.append(el('style', '', CSS), list, top, spinner, nav);
+    frame = el('div', 'frame');
+    info = el('div', 'info');
+    frame.append(info, el('div', 'bar'));
+    info.style.zIndex = 1;
+    rail = el('div', 'rail');
+    next = el('div', 'next');
+    popup = el('div', 'popup');
+    splash = el('div', 'splash');
+    splash.append(el('i', '', '▶'), el('span', '', 'OpenTikTok'));
+    const nav = el('nav');
+    const item = (text, ic, here, tap) => button(here ? 'here' : '', text, tap, ic);
+    nav.append(el('h1', '', '▶'),
+      item('For You', 'home', home, () => home ? (document.activeElement.blur(), playList(feed, 0)) : (location.href = '/foryou')),
+      item('Following', 'follow', following, () => { location.href = '/following'; }),
+      item('Search', 'search', searching, search), item('Saved', 'save', false, showSaved),
+      item('Settings', 'gear', false, settings), item('Profile', 'user', false, () => { location.href = '/login/qrcode'; }));
+    root.append(el('style', '', CSS), frame, rail, next, el('div', 'hint', '▲▼ Videos\nOK Pause\n◀ Menu'), popup, splash, nav);
     document.documentElement.append(root);
+    wake();
+    if (home) add(load('ot-next', []).filter(it => +new URL(it.src).searchParams.get('expire') > Date.now() / 1000 + 600));
 
-    let wait;
-    list.onscroll = () => {
-      clearTimeout(wait);
-      wait = setTimeout(() => {
-        const i = Math.round(list.scrollTop / list.clientHeight);
-        if (i !== current && items[i]) activate(i);
-      }, 80);
-    };
-
-    // Start instantly with the videos saved last time (links expire after a while).
-    if (home) {
-      try {
-        add(JSON.parse(localStorage.getItem(KEY) || '[]')
-          .filter(it => +new URL(it.src).searchParams.get('expire') > Date.now() / 1000 + 600));
-      } catch (_) {}
-    }
-
-    // If TikTok asks for a check or a sign-in, let the user see its page.
     setTimeout(() => {
-      if (items.length || !spinner) return;
-      spinner.textContent = 'No videos yet. TikTok may need a check or sign-in.';
-      const show = tab('Show TikTok page', false, () => { root.style.display = 'none'; });
-      spinner.append(show);
-      show.focus();
-    }, 12000);
-
+      if (shown || panel) return;
+      splash.remove();
+      open('side', 'No videos yet', el('p', '', 'TikTok may need a check or sign-in.'),
+        button('opt', 'Show TikTok page', () => { close(); root.style.display = 'none'; }), button('opt', 'Keep waiting', close));
+    }, 15000);
     setInterval(() => {
       if (!root.isConnected) document.documentElement.append(root);
       document.querySelectorAll('video').forEach(v => { if (!root.contains(v)) { v.muted = true; v.pause(); } });
-      if (!items.length) more();
+      if (!feed.length) more();
     }, 1000);
   };
-
-  // TV remote: up/down changes video, OK pauses (hold to like), right: buttons, left: menu.
-  const step = (all, by) => all[Math.max(0, Math.min(all.length - 1, all.indexOf(document.activeElement) + by))]?.focus();
-  let held = false;
-  const video = () => list.querySelectorAll('video')[current];
-  addEventListener('keydown', e => {
-    const k = e.key, a = document.activeElement;
-    if (!root || root.style.display === 'none' || !(k.startsWith('Arrow') || k === 'Enter')) return;
-    if (a?.tagName === 'INPUT') {
-      if (k.startsWith('Arrow') && k !== 'ArrowLeft' && k !== 'ArrowRight') { a.remove(); root.querySelector('nav button').focus(); }
-      else return;
-    } else if (a?.closest?.('#ot .spin')) {
-      if (k === 'Enter') return;
-      root.querySelector('nav button').focus();
-    } else {
-      const by = k === 'ArrowUp' ? -1 : k === 'ArrowDown' ? 1 : 0;
-      const nav = [...root.querySelectorAll('nav button')];
-      const rail = [...(list.children[current]?.querySelectorAll('.act:not([disabled])') || [])];
-      if (nav.includes(a)) {
-        if (by) step(nav, by);
-        else if (k === 'ArrowRight') a.blur();
-        else if (k === 'Enter') a.click();
-      } else if (rail.includes(a)) {
-        if (k === 'ArrowRight') step(rail, 1);
-        else if (k === 'ArrowLeft') a === rail[0] ? a.blur() : step(rail, -1);
-        else if (by) a.blur();
-        else if (k === 'Enter') a.click();
-      } else if (by && items[current + by]) {
-        list.scrollTop = (current + by) * list.clientHeight;
-        activate(current + by);
-      } else if (k === 'ArrowLeft') nav[0].focus();
-      else if (k === 'ArrowRight') rail[0]?.focus();
-      else if (k === 'Enter') {
-        if (!e.repeat) { held = false; const v = video(); if (v) v.paused ? v.play() : v.pause(); }
-        else if (!held && rail[0]) { held = true; if (!rail[0].classList.contains('on')) rail[0].click(); video()?.play(); }
-      }
-    }
-    e.preventDefault();
-    e.stopImmediatePropagation();
-  }, true);
 
   const fromPage = () => read(document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__')?.textContent);
   const start = () => {
     if (!document.documentElement) return setTimeout(start, 10);
     mount();
+    addEventListener('keydown', onKey, true);
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fromPage);
     else fromPage();
-    document.addEventListener('visibilitychange', () => {
-      const v = list.querySelectorAll('video')[current];
-      if (v) document.hidden ? v.pause() : v.play().catch(() => {});
-    });
+    document.addEventListener('visibilitychange', () => { document.hidden ? video()?.pause() : video()?.play().catch(() => {}); });
   };
   start();
 })();
