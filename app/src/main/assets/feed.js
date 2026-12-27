@@ -7,6 +7,7 @@
 
   const KEY = 'ot-next', seen = new Set(), items = [];
   const liked = new Set(JSON.parse(localStorage.getItem('ot-liked') || '[]'));
+  const watched = new Set(JSON.parse(localStorage.getItem('ot-watched') || '[]'));
   let current = 0, muted = false, feedUrl = null, asking = false, root, list, spinner;
 
   const el = (tag, cls, text) => {
@@ -33,7 +34,7 @@
 
   const add = found => {
     for (const it of found) {
-      if (!it || seen.has(it.id)) continue;
+      if (!it || seen.has(it.id) || (home && watched.has(it.id))) continue;
       seen.add(it.id);
       items.push(it);
       if (list) render(it);
@@ -91,6 +92,10 @@
 
   const activate = i => {
     current = i;
+    if (home && items[i]) {
+      watched.add(items[i].id);
+      localStorage.setItem('ot-watched', JSON.stringify([...watched].slice(-1000)));
+    }
     [...list.querySelectorAll('section')].forEach((s, n) => {
       const v = s.querySelector('video'), it = items[n], near = n >= i - 1 && n <= i + 2;
       if (near && !v.getAttribute('src')) { v.preload = 'auto'; v.src = it.src; }
