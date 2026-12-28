@@ -91,8 +91,9 @@
     root.classList.remove('idle');
     note.textContent = '';
     spin(true);
-    if (next) watch(next);
-    else location.replace('/live');
+    // .ot-video pins "transform", so the slide uses "translate".
+    video?.animate([{ translate: '0 0' }, { translate: `0 ${-by * 100}%` }], { duration: 250, easing: 'ease-out', fill: 'forwards' });
+    setTimeout(() => next ? watch(next) : location.replace('/live'), 250);
   };
   const move = key => {
     const all = [...root.querySelectorAll('button')], a = document.activeElement;

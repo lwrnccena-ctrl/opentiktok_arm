@@ -11,7 +11,7 @@
   const watched = new Set(load('ot-watched', [])), liked = new Set(load('ot-liked', []));
   let saved = load('ot-saved', []), auto = load('ot-auto', false), speed = 1, sleepAt = 0, sleepTimer;
   let items = feed, index = 0, shown = null, api = null, feedUrl = null, asking = false, wantNext = false;
-  let player, root, frame, info, rail, next, panel, popup, splash, idleTimer, okHeld = false;
+  let player, spare, warm, root, frame, info, rail, next, panel, popup, splash, idleTimer, okHeld = false;
 
   const el = (tag, cls, text) => {
     const e = document.createElement(tag);
@@ -145,25 +145,61 @@
     v.otMine = true;
     v.playsInline = true;
     v.preload = 'auto';
-    v.onloadedmetadata = () => shape(v.videoWidth > v.videoHeight * 1.2, v.videoWidth / v.videoHeight);
-    v.ontimeupdate = () => { root.querySelector('.bar').style.transform = `scaleX(${v.currentTime / v.duration || 0})`; };
-    v.onwaiting = () => frame.classList.add('wait');
-    v.onplaying = () => frame.classList.remove('wait');
-    v.onended = () => go(1);
-    v.onerror = () => { if (v.getAttribute('src')) flash('Video unavailable'); };
+    v.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%';
+    v.onloadedmetadata = () => { if (v === player) shape(v.videoWidth > v.videoHeight * 1.2, v.videoWidth / v.videoHeight); };
+    v.ontimeupdate = () => { if (v === player) root.querySelector('.bar').style.transform = `scaleX(${v.currentTime / v.duration || 0})`; };
+    v.onwaiting = () => { if (v === player) frame.classList.add('wait'); };
+    v.onplaying = () => {
+      if (v !== player) return;
+      frame.classList.remove('wait');
+      clearTimeout(warm);
+      warm = setTimeout(preload, 600);
+    };
+    v.onended = () => { if (v === player) go(1); };
+    v.onerror = () => { if (v !== player) delete v.dataset.id; else if (v.getAttribute('src')) flash('Video unavailable'); };
     return v;
   };
+  const fill = (v, it) => {
+    v.dataset.id = it.id;
+    v.poster = it.cover;
+    v.src = it.src;
+  };
+  // Get only the next video ready, once the current one is playing.
+  const preload = () => {
+    const it = items[index + 1];
+    if (!it || spare.dataset.id === it.id || spare.getAnimations().length) return;
+    spare.pause();
+    fill(spare, it);
+  };
+  // Swap the two players and slide, like swiping the TikTok feed.
+  const slide = (by, it) => {
+    const old = player;
+    [player, spare] = [spare, player];
+    [old, player].forEach(v => v.getAnimations().forEach(a => a.cancel()));
+    old.pause();
+    if (player.dataset.id !== it.id) fill(player, it);
+    else player.currentTime = 0;
+    player.muted = old.muted;
+    player.style.visibility = '';
+    const timing = { duration: 250, easing: 'ease-out' };
+    player.animate([{ transform: `translateY(${by * 100}%)` }, { transform: 'translateY(0)' }], timing);
+    const out = old.animate([{ transform: 'translateY(0)' }, { transform: `translateY(${-by * 100}%)` }], { ...timing, fill: 'forwards' });
+    out.onfinish = () => { old.style.visibility = 'hidden'; out.cancel(); };
+  };
   const show = i => {
+
     if (!items[i]) return;
+    const by = shown && items[i] !== shown ? (i < index ? -1 : 1) : 0;
     index = i;
     shown = items[i];
     wantNext = false;
     splash.remove();
+    clearTimeout(warm);
+    if (by) slide(by, shown);
+    else { player.pause(); fill(player, shown); }
     const v = player;
-    v.pause();
-    v.poster = shown.cover;
-    v.src = shown.src;
     shape(shown.wide, 16 / 9);
+    if (v.videoWidth) v.onloadedmetadata();
     v.loop = !auto;
     v.defaultPlaybackRate = v.playbackRate = speed;
     frame.classList.add('wait');
@@ -490,7 +526,10 @@
     frame = el('div', 'frame');
     info = el('div', 'info');
     player = makePlayer();
-    frame.append(player, info, el('div', 'bar'));
+    spare = makePlayer();
+    spare.style.visibility = 'hidden';
+    frame.style.overflow = 'hidden';
+    frame.append(player, spare, info, el('div', 'bar'));
     info.style.zIndex = 1;
     rail = el('div', 'rail');
     next = el('div', 'next');
